@@ -98,9 +98,18 @@ wf = build_workflow(prompt='lora', extra_loras=[('a.safetensors', 0.8), None, ('
 assert wf['lora_extra']['inputs']['model'] == ['unet_loader', 0], wf['lora_extra']; \
 assert wf['slg']['inputs']['model'] == ['lora_extra_3', 0], wf['slg']; \
 assert 'lora_extra_2' not in wf, wf.keys(); \
-p = validate_input({'prompt': 'x', 'workflow': {'1': {}}, 'image_base64': 'AAAA'}); \
-assert p['mode'] == 't2i' and p['ignored_params'] == ['workflow', 'image_base64'], p; \
+p = validate_input({'prompt': 'x', 'workflow': {'1': {}}}); \
+assert p['mode'] == 't2i' and p['ignored_params'] == ['workflow'], p; \
 assert p['steps'] == 50 and p['cfg_scale'] == 3.0, p; \
+p = validate_input({'prompt': 'x', 'ref_images': [{'base64': 'AAAA'}]}); \
+assert p['mode'] == 'edit' and p['steps'] == 30 and p['cfg_scale'] == 4.0, p; \
+assert p['scheduler'] == 'normal', p; \
+wf = build_workflow(prompt='edit', edit_images=['ref.jpg']); \
+assert wf['encode']['class_type'] == 'TextEncodeMOSSImageEdit', wf['encode']; \
+assert wf['encode']['inputs']['edit_format'] == 'Moss-Image-Edit', wf['encode']; \
+assert wf['encode']['inputs']['images.image_0'] == ['ref_scale_0', 0], wf['encode']; \
+assert wf['lora_edit']['inputs']['strength_model'] == 1.0, wf['lora_edit']; \
+assert wf['slg']['inputs']['model'] == ['lora_edit', 0], wf['slg']; \
 assert p['lora_strength'] == 0.5 and p['lora_strength_2'] == 0.5, p; \
 print(f'All imports OK (tag={MODEL_TAG} model={model_tag()} repo={HF_REPO} comfy_dir={COMFY_DIR})')"
 
