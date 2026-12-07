@@ -1,16 +1,18 @@
 """Input validation for the MOSS-Image ComfyUI worker.
 
-The field set is the Qwen-Image worker's, minus the image inputs: flat
-fields prompt / negative_prompt / width / height / steps / cfg_scale /
-sampler_name / scheduler / seed, plus a `workflow` object this worker
-accepts and ignores — it builds the graph itself in src/workflow.py,
-same contract as the Qwen and MiniMax-H3 workers.
+The field set is the Qwen-Image worker's: flat fields prompt /
+negative_prompt / width / height / steps / cfg_scale / sampler_name /
+scheduler / seed, plus a `workflow` object this worker accepts and
+ignores — it builds the graph itself in src/workflow.py, same contract
+as the Qwen and MiniMax-H3 workers.
 
-MOSS-Image's open weights are text-to-image only, so the image fields the
-app can send for other image models (image_url / image_base64 /
-ref_images) are accepted and dropped, recorded in `ignored_params` —
-never silently, never an error, so the app's shared image-model request
-shape works against this endpoint unchanged.
+Image editing (aki, 2026-12-08): MOSS-Image's open weights are
+text-to-image only, but the community Moss-Image-Edit LoRA adds
+reference-image editing. `ref_images` (up to 4 entries of
+{"base64": data URL}, the app's shared shape) or a single
+`image_base64` switches the job to edit mode; the first image is the
+one being edited. `image_url` is still accepted and dropped, recorded
+in `ignored_params`.
 """
 
 from src import config
@@ -53,7 +55,29 @@ def validate_input(inp: dict) -> dict:
             f"negative_prompt exceeds max length ({config.MAX_PROMPT_LENGTH} chars).",
         )
 
-    steps = inp.get("steps", config.DEFAULT_STEPS)
+    # Reference images for edit mode.
+    ref_images = []
+    raw_refs = inp.get("ref_images")
+    if raw_refs is not None:
+        if not isinstance(raw_refs, list) or len(raw_refs) > config.MAX_REF_IMAGES:
+            raise ValidationError(
+                f"ref_images must be a list of at most {config.MAX_REF_IMAGES} images.",
+            )
+        for entry in raw_refs:
+            data = entry.get("base64") if isinstance(entry, dict) else entry
+            if not isinstance(data, str) or not data:
+                raise ValidationError(
+                    "each ref_images entry must carry a base64 image.",
+                )
+            ref_images.append(data)
+    if not ref_images and isinstance(inp.get("image_base64"), str) \
+            and inp["image_base64"]:
+        ref_images = [inp["image_base64"]]
+    edit_mode = bool(ref_images)
+
+    steps = inp.get(
+        "steps", config.EDIT_STEPS if edit_mode else config.DEFAULT_STEPS
+    )
     if not isinstance(steps, int) or isinstance(steps, bool) \
             or steps < 1 or steps > config.MAX_STEPS:
         raise ValidationError(
@@ -61,7 +85,10 @@ def validate_input(inp: dict) -> dict:
             hint=f"You sent steps={steps!r}.",
         )
 
-    cfg_scale = inp.get("cfg_scale", config.DEFAULT_CFG_SCALE)
+    cfg_scale = inp.get(
+        "cfg_scale",
+        config.EDIT_CFG_SCALE if edit_mode else config.DEFAULT_CFG_SCALE,
+    )
     if not isinstance(cfg_scale, (int, float)) or isinstance(cfg_scale, bool) \
             or cfg_scale < 0 or cfg_scale > 20:
         raise ValidationError(
@@ -76,7 +103,10 @@ def validate_input(inp: dict) -> dict:
             hint=f"You sent sampler_name={sampler_name!r}.",
         )
 
-    scheduler = inp.get("scheduler", config.DEFAULT_SCHEDULER)
+    scheduler = inp.get(
+        "scheduler",
+        config.EDIT_SCHEDULER if edit_mode else config.DEFAULT_SCHEDULER,
+    )
     if scheduler not in config.ALLOWED_SCHEDULERS:
         raise ValidationError(
             "scheduler is not supported.",
@@ -141,7 +171,8 @@ def validate_input(inp: dict) -> dict:
     ignored = [p for p in config.IGNORED_PARAMS if p in inp]
 
     return {
-        "mode": "t2i",
+        "mode": "edit" if edit_mode else "t2i",
+        "ref_images": ref_images,
         "prompt": prompt,
         "negative_prompt": negative_prompt,
         "steps": steps,

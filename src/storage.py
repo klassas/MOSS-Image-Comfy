@@ -168,6 +168,19 @@ def _download_lora_from_url(url: str, dest_dir: str) -> str:
     return name
 
 
+def download_edit_lora(dest_dir: str) -> str | None:
+    """Fetch the MOSS edit LoRA (config.EDIT_LORA_URL) into dest_dir.
+    Returns the local filename, or None when editing is disabled or
+    the fetch failed — edit jobs then error clearly, T2I is unaffected."""
+    if not config.EDIT_LORA_URL:
+        return None
+    try:
+        return _download_lora_from_url(config.EDIT_LORA_URL, dest_dir)
+    except Exception:
+        logger.exception("Edit LoRA download failed; editing disabled")
+        return None
+
+
 def download_extra_loras(dest_dir: str) -> list:
     """Fetch every configured extra LoRA (config.EXTRA_LORAS /
     config.EXTRA_LORA_URLS) into dest_dir (ComfyUI's models/loras).

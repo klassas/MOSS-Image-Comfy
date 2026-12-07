@@ -67,6 +67,9 @@ Two template branches are deliberately not wired:
 UNET_NAME = "moss_image_sft_int8_convrot.safetensors"
 CLIP_NAME = "qwen3.5_9b_w4a8_gptq.safetensors"
 VAE_NAME = "flux2-vae_small.safetensors"
+# Community edit LoRA (chinoll/Moss-Image-Edit, Comfy-Org repack);
+# fetched at boot by src/storage.py, see config.EDIT_LORA_URL.
+EDIT_LORA_NAME = "moss_image_edit_lora_rank_64_bf16.safetensors"
 
 OUTPUT_NODE_ID = "save_image"
 
@@ -86,11 +89,16 @@ def build_workflow(
     extra_loras: list | None = None,
     slg_single_layers: str = "22",
     slg_end_percent: float = 0.5,
+    edit_images: list | None = None,
+    edit_lora_name: str | None = None,
 ) -> dict:
     """Returns the API-format graph: {node_id: {"class_type", "inputs"}}.
 
-    Text-to-image only — MOSS-Image's open weights have no
-    reference-image input.
+    With edit_images (filenames already in ComfyUI's input dir) the
+    graph follows ComfyUI's MOSS-Image Image Edit LoRA template: the
+    edit LoRA on the model line at strength 1.0, each reference scaled
+    to 1.0 MP, and TextEncodeMOSSImageEdit (edit_format
+    "Moss-Image-Edit", VAE connected) for both prompt branches.
     """
     nodes: dict[str, dict] = {
         "unet_loader": {
@@ -105,6 +113,16 @@ def build_workflow(
     # the same way). Slots that are None (not configured, or set to
     # strength 0 for this job) are skipped.
     model_ref = ["unet_loader", 0]
+    if edit_images:
+        nodes["lora_edit"] = {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {
+                "model": model_ref,
+                "lora_name": edit_lora_name or EDIT_LORA_NAME,
+                "strength_model": 1.0,
+            },
+        }
+        model_ref = ["lora_edit", 0]
     for i, item in enumerate(extra_loras or []):
         if not item:
             continue
@@ -161,6 +179,43 @@ def build_workflow(
             },
         },
     })
+
+    if edit_images:
+        # Reference images: load + scale each to 1.0 MP in 16px steps
+        # (the template's reference size), then encode the instruction
+        # together with them. Both branches use the edit node with the
+        # same references and edit_format, per the template.
+        ref_inputs = {}
+        for i, filename in enumerate(edit_images):
+            nodes[f"ref_load_{i}"] = {
+                "class_type": "LoadImage",
+                "inputs": {"image": filename},
+            }
+            nodes[f"ref_scale_{i}"] = {
+                "class_type": "ImageScaleToTotalPixels",
+                "inputs": {
+                    "image": [f"ref_load_{i}", 0],
+                    "upscale_method": "lanczos",
+                    "megapixels": 1.0,
+                    "resolution_steps": 16,
+                },
+            }
+            ref_inputs[f"images.image_{i}"] = [f"ref_scale_{i}", 0]
+        for node_id, text in (
+            ("encode", prompt),
+            ("encode_negative", negative_prompt),
+        ):
+            nodes[node_id] = {
+                "class_type": "TextEncodeMOSSImageEdit",
+                "inputs": {
+                    "clip": ["clip_loader", 0],
+                    "prompt": text,
+                    "edit_format": "Moss-Image-Edit",
+                    "image_strength": 1.0,
+                    "vae": ["vae_loader", 0],
+                    **ref_inputs,
+                },
+            }
 
     nodes["sampler"] = {
         "class_type": "KSampler",

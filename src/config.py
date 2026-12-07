@@ -128,7 +128,32 @@ EXTRA_LORA_URLS = [EXTRA_LORA_URL, EXTRA_LORA_URL_2, EXTRA_LORA_URL_3]
 # worker. The image fields are dropped because MOSS-Image's open weights
 # are text-to-image only: there is no reference-image input to feed them
 # to (the edit LoRAs in the ecosystem are a separate, later concern).
-IGNORED_PARAMS = ("workflow", "image_url", "image_base64", "ref_images")
+IGNORED_PARAMS = ("workflow", "image_url")
+
+# -- Edit LoRA (I2I, aki 2026-12-08) ───────────────────────────────────────
+# MOSS-Image itself is text-to-image only; image editing comes from the
+# community chinoll/Moss-Image-Edit LoRA, repackaged by Comfy-Org as a
+# single file in Comfy-Org/MOSS-Image (loras/). The worker fetches it at
+# boot (best-effort: a failed fetch only disables edit jobs, T2I keeps
+# working) so no endpoint env change is needed. Set EDIT_LORA_URL=""
+# to disable editing entirely.
+EDIT_LORA_NAME = os.getenv(
+    "EDIT_LORA_NAME", "moss_image_edit_lora_rank_64_bf16.safetensors"
+)
+EDIT_LORA_URL = os.getenv(
+    "EDIT_LORA_URL",
+    "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/loras/"
+    "moss_image_edit_lora_rank_64_bf16.safetensors",
+)
+# Edit-template sampling values (the LoRA author's shipped settings,
+# ComfyUI's MOSS-Image Image Edit LoRA template): 30 steps, CFG 4,
+# euler / normal, skip-layer guidance through the whole run. Applied
+# only when the request does not send its own steps/cfg/scheduler.
+EDIT_STEPS = int(os.getenv("EDIT_STEPS", "30"))
+EDIT_CFG_SCALE = float(os.getenv("EDIT_CFG_SCALE", "4.0"))
+EDIT_SCHEDULER = os.getenv("EDIT_SCHEDULER", "normal")
+EDIT_SLG_END_PERCENT = float(os.getenv("EDIT_SLG_END_PERCENT", "1.0"))
+MAX_REF_IMAGES = 4
 
 # -- S3 / object storage ──────────────────────────────────────────────────────
 S3_ENDPOINT = os.getenv("S3_ENDPOINT", "")

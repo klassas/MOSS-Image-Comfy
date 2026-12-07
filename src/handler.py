@@ -8,11 +8,12 @@ this handler owns is the RunPod job contract: validating input
 (src/validator.py), building the node graph (src/workflow.py), running
 it, and uploading the resulting PNG (src/storage.py).
 
-Text-to-image only — MOSS-Image's open weights have no
-reference-image input, so unlike the Qwen worker there is no edit mode
-and nothing to fetch before queueing the graph.
+Edit mode (aki, 2026-12-08): reference images in the request switch
+the graph to the community Moss-Image-Edit LoRA route (see
+src/workflow.py); the LoRA file is fetched at boot, best-effort.
 """
 
+import base64
 import logging
 import os
 import subprocess
@@ -28,7 +29,7 @@ from src import config, watchdog
 from src.comfy_client import ComfyClient, ComfyError, new_client_id
 from src.errors import InferenceError, ValidationError, format_error
 from src.model_link import ModelLinkError, link_model_cache
-from src.storage import download_extra_loras, upload_image
+from src.storage import download_edit_lora, download_extra_loras, upload_image
 from src.validator import validate_input
 from src.workflow import CLIP_NAME, OUTPUT_NODE_ID, UNET_NAME, VAE_NAME, build_workflow
 
@@ -43,6 +44,8 @@ _COMFY_ERROR: Exception | None = None
 # Extra LoRA filenames fetched at boot (one entry per slot, None when a
 # slot is not configured). Filled by _boot_comfy_bg.
 _EXTRA_LORA_NAMES: list = [None, None, None]
+# Edit LoRA filename fetched at boot (None = editing unavailable).
+_EDIT_LORA_NAME: str | None = None
 _comfy_process: subprocess.Popen | None = None
 _client = ComfyClient(host=config.COMFY_HOST, port=config.COMFY_PORT)
 
@@ -109,7 +112,7 @@ def _boot_comfy_bg() -> None:
     ComfyUI, and wait for its HTTP server to answer. Runs on a background
     thread so request validation can overlap the boot, same pattern as the
     Qwen-Image worker."""
-    global _COMFY_ERROR, _comfy_process, _EXTRA_LORA_NAMES
+    global _COMFY_ERROR, _comfy_process, _EXTRA_LORA_NAMES, _EDIT_LORA_NAME
     try:
         logger.info("Linking Model Cache snapshot into ComfyUI models/...")
         snapshot_root = link_model_cache(os.path.join(config.COMFY_DIR, "models"))
@@ -123,6 +126,10 @@ def _boot_comfy_bg() -> None:
         )
         if any(_EXTRA_LORA_NAMES):
             logger.info("Extra LoRAs ready: %s", _EXTRA_LORA_NAMES)
+        _EDIT_LORA_NAME = download_edit_lora(
+            os.path.join(config.COMFY_DIR, "models", "loras")
+        )
+        logger.info("Edit LoRA: %s", _EDIT_LORA_NAME)
 
         logger.info("Starting ComfyUI subprocess in %s", config.COMFY_DIR)
         comfy_args = [
@@ -220,6 +227,24 @@ def _run_job(job_id: str, params: dict) -> dict:
         for i in range(3)
     ]
 
+    # Edit mode: write the reference images into ComfyUI's input dir
+    # for the LoadImage nodes; removed again after the job.
+    edit_files = []
+    if params["mode"] == "edit":
+        if not _EDIT_LORA_NAME:
+            raise InferenceError(
+                "Edit LoRA is not available on this worker "
+                "(boot download failed or EDIT_LORA_URL is empty)."
+            )
+        input_dir = os.path.join(config.COMFY_DIR, "input")
+        os.makedirs(input_dir, exist_ok=True)
+        for i, data in enumerate(params["ref_images"]):
+            raw = data.split(",", 1)[-1]
+            name = f"moss_ref_{job_id}_{i}.jpg"
+            with open(os.path.join(input_dir, name), "wb") as f:
+                f.write(base64.b64decode(raw))
+            edit_files.append(name)
+
     workflow = build_workflow(
         prompt=params["prompt"],
         negative_prompt=params["negative_prompt"],
@@ -233,7 +258,12 @@ def _run_job(job_id: str, params: dict) -> dict:
         filename_prefix=f"moss/{job_id}",
         extra_loras=extra_loras,
         slg_single_layers=config.SLG_SINGLE_LAYERS,
-        slg_end_percent=config.SLG_END_PERCENT,
+        slg_end_percent=(
+            config.EDIT_SLG_END_PERCENT
+            if params["mode"] == "edit" else config.SLG_END_PERCENT
+        ),
+        edit_images=edit_files or None,
+        edit_lora_name=_EDIT_LORA_NAME,
     )
 
     client_id = new_client_id()
@@ -244,6 +274,12 @@ def _run_job(job_id: str, params: dict) -> dict:
         image_bytes = _client.fetch_output(prompt_id, OUTPUT_NODE_ID)
     except ComfyError as e:
         raise InferenceError(str(e))
+    finally:
+        for name in edit_files:
+            try:
+                os.remove(os.path.join(config.COMFY_DIR, "input", name))
+            except OSError:
+                pass
     timings["inference_s"] = round(time.perf_counter() - t0, 3)
 
     t0 = time.perf_counter()
